@@ -4,7 +4,7 @@
 //! `cargo test --lib` (and `cargo miri test --lib --all-features` for UB
 //! checks — Miri can't traverse the FFI shims).
 //!
-//! The FFI callbacks bridging these helpers to DuckDB vectors live in
+//! The FFI code bridging these helpers to DuckDB vectors lives in
 //! `scalar`.
 
 pub(crate) mod scalar;

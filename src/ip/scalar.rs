@@ -1,162 +1,33 @@
-//! FFI scalar callbacks for the VARCHAR-input IP functions.
-//!
-//! Each shim is invoked by DuckDB with a vectorized chunk; it reads one row
-//! at a time, delegates to the pure-Rust logic in [`super`], and writes the
-//! result (or NULL) to the output vector.
+//! Registration of the VARCHAR-input IP functions as DuckDB scalar functions.
 
-use libduckdb_sys::{duckdb_data_chunk, duckdb_function_info, duckdb_vector};
-use quack_rs::vector::{VectorReader, VectorWriter};
+use quack_rs::connection::{Connection, Registrar};
+use quack_rs::error::ExtensionError;
+use quack_rs::scalar::{ScalarFunctionBuilder, ScalarOut};
+use quack_rs::types::TypeId;
+use quack_rs::vector::VectorWriter;
 
-use super::{ip_family, ip_to_bytes, ipv4_to_bytes, ipv6_to_bytes, is_global_ipv4, is_global_ipv6};
-
-/// Scalar callback for `ipv6_to_binary(VARCHAR) -> BLOB`.
+/// Registers `f` as the SQL function `name(VARCHAR)`. NULL input gives NULL.
 ///
 /// # Safety
 ///
-/// Invoked by DuckDB. Caller guarantees `input`/`output` are valid for the
-/// duration of the call, column 0 of `input` holds VARCHAR, and `output`
-/// holds BLOB sized to match `reader.row_count()`.
-pub(crate) unsafe extern "C" fn ipv6_to_binary_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match ipv6_to_bytes(s) {
-            Some(bytes) => unsafe { writer.write_blob(row, &bytes) },
-            None => unsafe { writer.set_null(row) },
-        }
-    }
+/// `con` must reference a valid DuckDB connection for the duration of the call.
+pub(crate) unsafe fn register_varchar_fn<R: ScalarOut>(
+    con: &Connection,
+    name: &str,
+    f: impl Fn(&str) -> R + Send + Sync + 'static,
+) -> Result<(), ExtensionError> {
+    unsafe { con.register_typed_scalar(ScalarFunctionBuilder::map1_str(name, f)?) }
 }
 
-/// Scalar callback for `ipv4_to_binary(VARCHAR) -> BLOB`.
-///
-/// # Safety
-///
-/// Same contract as `ipv6_to_binary_scalar`.
-pub(crate) unsafe extern "C" fn ipv4_to_binary_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match ipv4_to_bytes(s) {
-            Some(bytes) => unsafe { writer.write_blob(row, &bytes) },
-            None => unsafe { writer.set_null(row) },
-        }
-    }
-}
+/// Fixed-size BLOB result: unlike `Vec<u8>`, it needs no allocation per row.
+pub(crate) struct Blob<const N: usize>(pub(crate) [u8; N]);
 
-/// Scalar callback for `is_global_ipv6(VARCHAR) -> BOOLEAN`.
-///
-/// # Safety
-///
-/// Same contract as `ipv6_to_binary_scalar`, but `output` holds BOOLEAN.
-pub(crate) unsafe extern "C" fn is_global_ipv6_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match is_global_ipv6(s) {
-            Some(b) => unsafe { writer.write_bool(row, b) },
-            None => unsafe { writer.set_null(row) },
-        }
+// SAFETY: `write_blob` writes a BLOB value, the type `type_id` names.
+unsafe impl<const N: usize> ScalarOut for Blob<N> {
+    fn type_id() -> TypeId {
+        TypeId::Blob
     }
-}
-
-/// Scalar callback for `is_global_ipv4(VARCHAR) -> BOOLEAN`.
-///
-/// # Safety
-///
-/// Same contract as `ipv6_to_binary_scalar`, but `output` holds BOOLEAN.
-pub(crate) unsafe extern "C" fn is_global_ipv4_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match is_global_ipv4(s) {
-            Some(b) => unsafe { writer.write_bool(row, b) },
-            None => unsafe { writer.set_null(row) },
-        }
-    }
-}
-
-/// Scalar callback for `ip_to_binary(VARCHAR) -> BLOB`.
-///
-/// # Safety
-///
-/// Same contract as `ipv6_to_binary_scalar`.
-pub(crate) unsafe extern "C" fn ip_to_binary_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match ip_to_bytes(s) {
-            Some(bytes) => unsafe { writer.write_blob(row, &bytes) },
-            None => unsafe { writer.set_null(row) },
-        }
-    }
-}
-
-/// Scalar callback for `ip_family(VARCHAR) -> UTINYINT`.
-///
-/// # Safety
-///
-/// Same contract as `ipv6_to_binary_scalar`, but `output` holds UTINYINT.
-pub(crate) unsafe extern "C" fn ip_family_scalar(
-    _info: duckdb_function_info,
-    input: duckdb_data_chunk,
-    output: duckdb_vector,
-) {
-    let reader = unsafe { VectorReader::new(input, 0) };
-    let mut writer = unsafe { VectorWriter::new(output) };
-    for row in 0..reader.row_count() {
-        if !unsafe { reader.is_valid(row) } {
-            unsafe { writer.set_null(row) };
-            continue;
-        }
-        let s = unsafe { reader.read_str(row) };
-        match ip_family(s) {
-            Some(family) => unsafe { writer.write_u8(row, family) },
-            None => unsafe { writer.set_null(row) },
-        }
+    unsafe fn write(writer: &mut VectorWriter, row: usize, value: Self) {
+        unsafe { writer.write_blob(row, &value.0) }
     }
 }
